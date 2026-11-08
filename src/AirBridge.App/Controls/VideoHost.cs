@@ -19,6 +19,8 @@ public sealed class VideoHost : HwndHost
     private const int WsExNoActivate = 0x08000000;
     private const uint SwpNoZOrder = 0x0004;
     private const uint SwpNoActivate = 0x0010;
+    private const int SwHide = 0;
+    private const int SwShow = 5;
     private const string WindowClassName = "AirBridgeVideoHost";
     private const int BlackBrushIndex = 4;
 
@@ -26,10 +28,24 @@ public sealed class VideoHost : HwndHost
     private static readonly WndProcDelegate DefWindowProcDelegate = DefWindowProc;
 
     private IntPtr _hwnd;
+    private bool _nativeVisible;
 
     public event EventHandler? HandleCreated;
 
     public new IntPtr Handle => _hwnd;
+
+    /// <summary>
+    /// Shows or hides the native child HWND.  WPF opacity does not affect a
+    /// child HWND hosted by HwndHost, so visibility must be controlled here.
+    /// </summary>
+    public void SetNativeVisible(bool visible)
+    {
+        _nativeVisible = visible;
+        if (_hwnd != IntPtr.Zero)
+        {
+            ShowWindow(_hwnd, visible ? SwShow : SwHide);
+        }
+    }
 
     private int SafeDimension(double value) =>
         double.IsNaN(value) || double.IsInfinity(value) ? 1 : Math.Max(1, (int)Math.Round(value));
@@ -75,6 +91,11 @@ public sealed class VideoHost : HwndHost
         if (_hwnd == IntPtr.Zero)
         {
             throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        if (!_nativeVisible)
+        {
+            ShowWindow(_hwnd, SwHide);
         }
 
         HandleCreated?.Invoke(this, EventArgs.Empty);
@@ -157,6 +178,10 @@ public sealed class VideoHost : HwndHost
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DestroyWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -68,10 +68,16 @@ public static class NativeRuntime
             return configured;
         }
 
-        const string msys2 = @"P:\msys64\ucrt64";
-        if (Directory.Exists(Path.Combine(msys2, "bin")))
+        foreach (var candidate in new[]
+                 {
+                     @"C:\msys64\ucrt64",
+                     @"P:\msys64\ucrt64",
+                 })
         {
-            return msys2;
+            if (Directory.Exists(Path.Combine(candidate, "bin")))
+            {
+                return candidate;
+            }
         }
 
         return null;

@@ -18,9 +18,9 @@ UI は .NET 10 / WPF、受信エンジンは [UxPlay](https://github.com/FDH2/Ux
 | 機能 | 内容 |
 | --- | --- |
 | 音声 | iPhone / iPad / Mac の AirPlay 音声を受信 |
-| 画面ミラーリング | AirPlay の画面ミラーリングをウィンドウ内に表示 |
+| 画面ミラーリング | AirPlay の画面ミラーリングを専用ウィンドウで自動全画面表示 |
 | YouTube アプリ HLS | YouTube アプリから送られる HLS 動画を再生 |
-| フルスクリーン | `F11` で切り替え、`Esc` で終了。全画面時は上部に 40px のバーを表示 |
+| フルスクリーン | 映像受信時にメイン画面から全画面へアニメーション表示。全画面時は WPF UI を重ねず、`F11` で通常ウィンドウ、`Esc` で全画面解除 |
 | テーマ | モダン、空、夜空、夕焼け、フォレスト、モノクロ、桜の 7 種類 |
 | レシーバー名 | 実行中でも変更可能。「PC名を付ける」で `名前@PC名` / 名前のみを切り替え |
 | アクセス制御 | PIN なし、接続ごとのランダム PIN、固定パスワード（4 文字以上） |
@@ -62,7 +62,7 @@ UI は .NET 10 / WPF、受信エンジンは [UxPlay](https://github.com/FDH2/Ux
 4. iPhone / iPad のコントロールセンター、または Mac の AirPlay メニューから AirBridge を選択します。
 5. 画面ミラーリングの場合は「画面ミラーリング」、音声の場合は出力先として AirBridge を選択します。
 6. YouTube アプリの動画は、動画の AirPlay ボタンから AirBridge を選択すると HLS として再生されます。
-7. 全画面表示は `F11`、終了は `Esc` です。
+7. 映像を受信すると自動で全画面表示になります。`F11` で通常ウィンドウ、`Esc` で全画面解除、通常ウィンドウで `Esc` または「閉じる」を押すと映像を隠して操作画面に戻ります。
 
 ### レシーバー名と PC 名
 
@@ -221,16 +221,16 @@ UxPlay (プロセス内)
         │
         ├── mDNS / AirPlay プロトコル
         ├── GStreamer（音声・映像）
-        └── HWND 埋め込み映像ホスト
+        └── HWND 埋め込み映像ホスト（専用ウィンドウ）
 ```
 
-- `src/AirBridge.App` — WPF UI、テーマ、フルスクリーン、設定、P/Invoke
+- `src/AirBridge.App` — WPF UI、テーマ、設定、P/Invoke（映像は専用 `VideoWindow`）
 - `src/AirBridge.Core` — 設定・再生状態などのモデル
 - `src/AirBridge.Core.Tests` — Core のテスト
 - `native/airbridge_core` — UxPlay を C ABI で包むラッパー
 - `native/UxPlay` — AirBridge 用の UxPlay フォーク（サブモジュール）
 
-映像は `AirBridgeVideoHost` というネイティブ子ウィンドウに埋め込まれます。待機中は黒い背景を表示し、`WS_EX_NOACTIVATE` によって映像クリック時に WPF 側のキーボードフォーカスを奪わないようにしています。
+映像はメイン画面とは別の `VideoWindow` 内にある `AirBridgeVideoHost`（ネイティブ子ウィンドウ）に描画されます。通常時は画面外の 1×1 ウィンドウに待機し、映像を受信したときだけメイン画面の位置から全画面へアニメーション表示します。全画面時は映像の上に WPF UI を重ねません。`WS_EX_NOACTIVATE` により、映像クリック時に WPF 側のキーボードフォーカスを奪わないようにしています。
 
 ## トラブルシューティング
 

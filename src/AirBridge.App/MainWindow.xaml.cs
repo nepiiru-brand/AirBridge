@@ -1,11 +1,8 @@
 ﻿using System.IO;
-using System.Text;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using System.Windows.Threading;
-using AirBridge.App.Controls;
 using AirBridge.App.Services;
 using AirBridge.Core.Models;
 using NAudio.CoreAudioApi;
@@ -16,10 +13,12 @@ public partial class MainWindow : Window
 {
     private readonly Queue<string> _logLines = new();
     private AirBridgeEngine? _engine;
+    private VideoWindow? _videoWindow;
     private bool _isRunning;
     private bool _startPending;
     private bool _suppressVolume;
     private bool _videoActive;
+    private bool _videoPresentationActive;
     private ClientInfo? _client;
     private string _appliedReceiverName = "AirBridge";
     private bool _appliedAppendHostname = true;
@@ -29,15 +28,10 @@ public partial class MainWindow : Window
     private double _lastProgressDuration;
     private SavedSettings _settings = new();
     private string _statusBrushKey = "MutedBrush";
-    private string _videoBrushKey = "MutedBrush";
-    private bool _isFullscreen;
+    private string _videoStatusTitle = "待機中";
+    private string _videoStatusSubtitle = "AirPlay 接続を待っています";
+    private string _videoStatusBrushKey = "MutedBrush";
     private bool _themeReady;
-    private WindowStyle _savedWindowStyle;
-    private ResizeMode _savedResizeMode;
-    private WindowState _savedWindowState;
-    private bool _savedTopmost;
-    private Rect _savedBounds;
-    private DispatcherTimer? _decorationTimer;
 
     public MainWindow()
     {
@@ -45,34 +39,35 @@ public partial class MainWindow : Window
 
         Loaded += MainWindow_Loaded;
         Closing += MainWindow_Closing;
-        Video.HandleCreated += Video_HandleCreated;
         PinModeCombo.SelectionChanged += PinModeCombo_SelectionChanged;
         PreviewKeyDown += MainWindow_PreviewKeyDown;
         SourceInitialized += (_, _) => ThemeManager.ApplyWindowChrome(this);
 
         ThemeCombo.ItemsSource = ThemeCatalog.All;
-        _decorationTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
-        _decorationTimer.Tick += (_, _) =>
-        {
-            _decorationTimer?.Stop();
-            ThemeManager.Decorate(ThemeCanvas);
-        };
-        ThemeCanvas.SizeChanged += (_, _) =>
-        {
-            _decorationTimer?.Stop();
-            _decorationTimer?.Start();
-        };
 
         try
         {
             VersionText.Text = $"v{AirBridgeEngine.Version}";
-            FooterInfo.Text = $"UxPlay {AirBridgeEngine.Version}";
         }
         catch
         {
             VersionText.Text = "v0.1.0";
-            FooterInfo.Text = "native engine 未配置";
         }
+
+        _videoWindow = new VideoWindow();
+        _videoWindow.CloseRequested += () => HideVideoPresentation(animated: true);
+        _videoWindow.VideoHandleCreated += (_, _) =>
+        {
+            if (_startPending)
+            {
+                _startPending = false;
+                StartEngine();
+            }
+            else if (_engine != null && _videoWindow != null)
+            {
+                _engine.SetWindowHandle(_videoWindow.VideoHandle);
+            }
+        };
 
         UpdateVolumeLabel(VolumeSlider.Value);
     }
@@ -100,14 +95,21 @@ public partial class MainWindow : Window
         PopulateAudioDevices(_settings.AudioDeviceId);
         UpdateNamePreview();
         ApplyState(PlaybackState.Idle);
-        Dispatcher.BeginInvoke(new Action(() => ThemeManager.Decorate(ThemeCanvas)),
-            DispatcherPriority.Loaded);
+
+        try
+        {
+            _videoWindow?.PrepareForStartup();
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"映像ウィンドウの準備に失敗しました: {ex.Message}");
+        }
 
         if (AutoStartCheckBox.IsChecked == true)
         {
             _startPending = true;
             SetFooter("映像ウィンドウを準備しています…");
-            if (Video.Handle != IntPtr.Zero)
+            if (_videoWindow?.VideoHandle is { } handle && handle != IntPtr.Zero)
             {
                 _startPending = false;
                 StartEngine();
@@ -121,19 +123,7 @@ public partial class MainWindow : Window
         _engine?.Dispose();
         _engine = null;
         _isRunning = false;
-    }
-
-    private void Video_HandleCreated(object? sender, EventArgs e)
-    {
-        if (_startPending)
-        {
-            _startPending = false;
-            StartEngine();
-        }
-        else if (_engine != null)
-        {
-            _engine.SetWindowHandle(Video.Handle);
-        }
+        _videoWindow?.Shutdown();
     }
 
     private void PopulateAudioDevices(string? selectedId)
@@ -189,7 +179,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (Video.Handle == IntPtr.Zero)
+        if (_videoWindow == null || _videoWindow.VideoHandle == IntPtr.Zero)
         {
             _startPending = true;
             SetFooter("映像ウィンドウを準備しています…");
@@ -245,8 +235,9 @@ public partial class MainWindow : Window
 
         try
         {
+            _videoWindow.Park();
             engine.Initialize(settings);
-            engine.SetWindowHandle(Video.Handle);
+            engine.SetWindowHandle(_videoWindow.VideoHandle);
             engine.SetVolume(settings.VolumeDb);
             engine.Start();
         }
@@ -274,6 +265,7 @@ public partial class MainWindow : Window
         _appliedReceiverName = name;
         _appliedAppendHostname = settings.AppendHostname;
         _videoActive = false;
+        _videoPresentationActive = false;
         _client = null;
         _nowPlaying = new NowPlaying();
         ClearPin();
@@ -308,6 +300,7 @@ public partial class MainWindow : Window
         }
 
         _videoActive = false;
+        HideVideoPresentation(animated: true);
         _client = null;
         ClearPin();
         SaveSettings();
@@ -427,132 +420,116 @@ public partial class MainWindow : Window
 
         ThemeManager.Apply(themeId);
         ThemeManager.ApplyWindowChrome(this);
-        ThemeManager.Decorate(ThemeCanvas);
         StatusDot.Fill = (Brush)FindResource(_statusBrushKey);
-        VideoDot.Fill = (Brush)FindResource(_videoBrushKey);
+        _videoWindow?.SetStatus(_videoStatusTitle, _videoStatusSubtitle, _videoStatusBrushKey);
         SaveSettings();
     }
 
-    private void FullscreenButton_Click(object sender, RoutedEventArgs e)
+    private void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
-        ToggleFullscreen();
+        OpenSettings();
     }
 
-    private void ExitFullscreenButton_Click(object sender, RoutedEventArgs e)
+    private void CloseSettingsButton_Click(object sender, RoutedEventArgs e)
     {
-        ExitFullscreen();
+        CloseSettings();
+    }
+
+    private void ShowVideoButton_Click(object sender, RoutedEventArgs e)
+    {
+        ShowVideoPresentation(autoFullscreen: true);
+    }
+
+    private void OpenSettings()
+    {
+        if (_videoPresentationActive)
+        {
+            return;
+        }
+
+        SettingsOverlay.Visibility = Visibility.Visible;
+        SettingsScroll.ScrollToTop();
+    }
+
+    private void CloseSettings()
+    {
+        SettingsOverlay.Visibility = Visibility.Collapsed;
     }
 
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.F11)
+        if (SettingsOverlay.Visibility == Visibility.Visible)
         {
-            ToggleFullscreen();
+            if (e.Key == Key.Escape)
+            {
+                CloseSettings();
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (e.Key == Key.F11 && _videoPresentationActive)
+        {
+            _videoWindow?.ToggleFullscreen();
             e.Handled = true;
         }
-        else if (e.Key == Key.Escape && _isFullscreen)
+        else if (e.Key == Key.Escape && _videoPresentationActive)
         {
-            ExitFullscreen();
+            HideVideoPresentation(animated: true);
             e.Handled = true;
         }
     }
 
-    private void ToggleFullscreen()
+    private void ShowVideoPresentation(bool autoFullscreen)
     {
-        if (_isFullscreen)
-        {
-            ExitFullscreen();
-        }
-        else
-        {
-            EnterFullscreen();
-        }
-    }
-
-    private void EnterFullscreen()
-    {
-        if (_isFullscreen)
+        if (!_videoActive)
         {
             return;
         }
 
-        _isFullscreen = true;
-        _savedWindowStyle = WindowStyle;
-        _savedResizeMode = ResizeMode;
-        _savedWindowState = WindowState;
-        _savedTopmost = Topmost;
-        _savedBounds = WindowState == WindowState.Normal
-            ? new Rect(Left, Top, ActualWidth, ActualHeight)
-            : RestoreBounds;
-
-        WindowState = WindowState.Normal;
-        WindowStyle = WindowStyle.None;
-        ResizeMode = ResizeMode.NoResize;
-        Left = SystemParameters.VirtualScreenLeft;
-        Top = SystemParameters.VirtualScreenTop;
-        Width = SystemParameters.VirtualScreenWidth;
-        Height = SystemParameters.VirtualScreenHeight;
-        Topmost = true;
-
-        ApplyFullscreenChrome(true);
-        Focus();
-        UpdateDecorationsSoon();
-    }
-
-    private void ExitFullscreen()
-    {
-        if (!_isFullscreen)
+        if (_videoPresentationActive)
         {
+            if (autoFullscreen && _videoWindow is { IsFullscreen: false })
+            {
+                _videoWindow.ToggleFullscreen();
+            }
             return;
         }
 
-        _isFullscreen = false;
-        WindowStyle = _savedWindowStyle;
-        ResizeMode = _savedResizeMode;
-        Topmost = _savedTopmost;
-
-        if (_savedWindowState == WindowState.Maximized)
-        {
-            WindowState = WindowState.Normal;
-            WindowState = WindowState.Maximized;
-        }
-        else
-        {
-            WindowState = WindowState.Normal;
-            Left = _savedBounds.Left;
-            Top = _savedBounds.Top;
-            Width = _savedBounds.Width;
-            Height = _savedBounds.Height;
-        }
-
-        ApplyFullscreenChrome(false);
-        ThemeManager.ApplyWindowChrome(this);
-        UpdateDecorationsSoon();
+        CloseSettings();
+        _videoPresentationActive = true;
+        ShowVideoButton.Visibility = Visibility.Collapsed;
+        _videoWindow?.ShowVideo(GetMainWindowBounds(), autoFullscreen);
     }
 
-    private void ApplyFullscreenChrome(bool fullscreen)
+    private void HideVideoPresentation(bool animated)
     {
-        HeaderArea.Visibility = fullscreen ? Visibility.Collapsed : Visibility.Visible;
-        FullscreenBar.Visibility = fullscreen ? Visibility.Visible : Visibility.Collapsed;
-        FooterArea.Visibility = fullscreen ? Visibility.Collapsed : Visibility.Visible;
-        SidePanel.Visibility = fullscreen ? Visibility.Collapsed : Visibility.Visible;
-        VideoStatusBar.Visibility = fullscreen ? Visibility.Collapsed : Visibility.Visible;
+        if (!_videoPresentationActive)
+        {
+            ShowVideoButton.Visibility = _videoActive ? Visibility.Visible : Visibility.Collapsed;
+            return;
+        }
 
-        HeaderSpacerRow.Height = new GridLength(fullscreen ? 0 : 20);
-        FooterSpacerRow.Height = new GridLength(fullscreen ? 0 : 14);
-        SideSpacerColumn.Width = new GridLength(fullscreen ? 0 : 20);
-        SideColumn.Width = new GridLength(fullscreen ? 0 : 390);
-
-        ChromeGrid.Margin = new Thickness(fullscreen ? 0 : 24);
-        VideoBorder.CornerRadius = new CornerRadius(fullscreen ? 0 : 14);
-        VideoBorder.BorderThickness = new Thickness(fullscreen ? 0 : 1);
-        FullscreenButton.Content = fullscreen ? "全画面を終了" : "全画面";
+        _videoPresentationActive = false;
+        ShowVideoButton.Visibility = _videoActive ? Visibility.Visible : Visibility.Collapsed;
+        _videoWindow?.HideVideo(animated);
     }
 
-    private void UpdateDecorationsSoon()
+    private Rect GetMainWindowBounds()
     {
-        Dispatcher.BeginInvoke(new Action(() => ThemeManager.Decorate(ThemeCanvas)),
-            DispatcherPriority.Loaded);
+        if (WindowState == WindowState.Normal)
+        {
+            var width = ActualWidth > 0 ? ActualWidth : Width;
+            var height = ActualHeight > 0 ? ActualHeight : Height;
+            var left = double.IsNaN(Left) ? 0 : Left;
+            var top = double.IsNaN(Top) ? 0 : Top;
+            return new Rect(left, top, width, height);
+        }
+
+        var restore = RestoreBounds;
+        return restore.Width > 0 && restore.Height > 0
+            ? restore
+            : new Rect(0, 0, 600, 720);
     }
 
     private void ApplyState(PlaybackState state)
@@ -566,23 +543,25 @@ public partial class MainWindow : Window
         {
             case PlaybackState.Idle:
                 _videoActive = false;
+                HideVideoPresentation(animated: true);
                 ClearPin();
                 ClearNowPlayingUi();
                 SetStatus("待機中", "MutedBrush");
                 SetFooter("待機中");
                 UpdateVideoStatus("待機中", "AirPlay 接続を待っています", "MutedBrush");
-                VideoResolutionText.Text = "";
+                _videoWindow?.ClearResolution();
                 ModeText.Text = "モード: —";
                 break;
 
             case PlaybackState.Connected:
                 _videoActive = false;
+                HideVideoPresentation(animated: true);
                 SetStatus("接続済み", "SuccessBrush");
                 SetFooter(_client?.Name is { Length: > 0 } clientName
                     ? $"{clientName} が接続しました"
                     : "Apple デバイスが接続しました");
                 UpdateVideoStatus("接続済み", "オーディオまたは画面を送信してください", "SuccessBrush");
-                VideoResolutionText.Text = "";
+                _videoWindow?.ClearResolution();
                 ModeText.Text = "モード: 接続済み";
                 break;
 
@@ -595,7 +574,7 @@ public partial class MainWindow : Window
                 SetStatus("オーディオ", "AccentBrush");
                 SetFooter("オーディオを再生中");
                 UpdateVideoStatus("オーディオ", "映像なしで再生中", "AccentBrush");
-                VideoResolutionText.Text = "";
+                _videoWindow?.ClearResolution();
                 ModeText.Text = "モード: オーディオ";
                 break;
 
@@ -604,6 +583,7 @@ public partial class MainWindow : Window
                 SetStatus("ミラーリング", "AccentBrush");
                 SetFooter("画面をミラーリング中");
                 UpdateVideoStatus("ミラーリング", "画面を表示しています", "AccentBrush");
+                ShowVideoPresentation(autoFullscreen: true);
                 ModeText.Text = "モード: 画面ミラーリング";
                 break;
 
@@ -615,6 +595,7 @@ public partial class MainWindow : Window
                 SetStatus("ビデオ", "AccentBrush");
                 SetFooter("HLS ビデオを再生中");
                 UpdateVideoStatus("ビデオ", "HLS ビデオを再生中", "AccentBrush");
+                ShowVideoPresentation(autoFullscreen: true);
                 ModeText.Text = "モード: HLS ビデオ";
                 break;
         }
@@ -622,18 +603,16 @@ public partial class MainWindow : Window
 
     private void UpdateVideoStatus(string title, string subtitle, string brushKey)
     {
-        VideoStatusText.Text = title;
-        VideoSubStatusText.Text = subtitle;
-        _videoBrushKey = brushKey;
-        VideoDot.Fill = (Brush)FindResource(brushKey);
+        _videoStatusTitle = title;
+        _videoStatusSubtitle = subtitle;
+        _videoStatusBrushKey = brushKey;
+        _videoWindow?.SetStatus(title, subtitle, brushKey);
     }
 
     private void ApplyClient(ClientInfo client)
     {
         _client = client;
         var name = string.IsNullOrWhiteSpace(client.Name) ? "不明なデバイス" : client.Name;
-        var model = string.IsNullOrWhiteSpace(client.Model) ? "" : $" ({client.Model})";
-        ClientText.Text = $"クライアント: {name}{model}";
         SetFooter($"{name} が接続しました");
         if (PinPanel.Visibility != Visibility.Visible)
         {
@@ -646,7 +625,6 @@ public partial class MainWindow : Window
         _nowPlaying = new NowPlaying();
         TrackTitle.Text = "—";
         TrackArtist.Text = "";
-        TrackAlbum.Text = "";
         ClearArtwork();
         _lastProgressDuration = 0;
         Progress.Value = 0;
@@ -663,7 +641,6 @@ public partial class MainWindow : Window
 
         TrackTitle.Text = string.IsNullOrWhiteSpace(metadata.Title) ? "—" : metadata.Title;
         TrackArtist.Text = metadata.Artist ?? "";
-        TrackAlbum.Text = metadata.Album ?? "";
 
         if (string.IsNullOrWhiteSpace(metadata.Title))
         {
@@ -771,7 +748,7 @@ public partial class MainWindow : Window
             return;
         }
         ModeText.Text = $"モード: ミラーリング {width}×{height}";
-        VideoResolutionText.Text = $"{width} × {height}";
+        _videoWindow?.SetResolution(width, height);
         SetFooter($"画面をミラーリング中（{width}×{height}）");
     }
 
