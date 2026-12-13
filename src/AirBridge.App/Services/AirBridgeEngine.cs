@@ -24,6 +24,11 @@ public sealed class AirBridgeEngine : IDisposable
     public event Action<int, int>? VideoSizeChanged;
     public event Action<int, string>? ErrorOccurred;
     public event Action<int, string>? LogReceived;
+    /// <summary>
+    /// DACP session tokens. Both values are null when the sender has not
+    /// provided them or after the session ends.
+    /// </summary>
+    public event Action<string?, string?>? DacpTokensChanged;
 
     public AirBridgeEngine()
     {
@@ -40,6 +45,7 @@ public sealed class AirBridgeEngine : IDisposable
             OnVideoSize = HandleVideoSize,
             OnError = HandleError,
             OnLog = HandleLog,
+            OnDacp = HandleDacp,
         };
     }
 
@@ -285,6 +291,17 @@ public sealed class AirBridgeEngine : IDisposable
                 NativeLog.Write($"[{level}] {message}");
                 LogReceived?.Invoke(level, message);
             }
+        }
+        catch
+        {
+        }
+    }
+
+    private void HandleDacp(IntPtr userData, string? dacpId, string? activeRemote)
+    {
+        try
+        {
+            DacpTokensChanged?.Invoke(dacpId, activeRemote);
         }
         catch
         {

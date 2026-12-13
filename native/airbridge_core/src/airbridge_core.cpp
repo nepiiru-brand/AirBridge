@@ -102,6 +102,12 @@ void emit_log(int level, const char *message) {
     }
 }
 
+void emit_dacp(const char *dacp_id, const char *active_remote) {
+    if (g_callbacks.on_dacp) {
+        g_callbacks.on_dacp(g_callbacks.user_data, dacp_id, active_remote);
+    }
+}
+
 std::vector<std::string> build_arguments() {
     std::vector<std::string> args;
     args.emplace_back("airbridge-engine");
@@ -287,6 +293,10 @@ void airbridge_emit_error(int code, const char *message) {
 
 void airbridge_emit_log(int level, const char *message) {
     emit_log(level, message);
+}
+
+void airbridge_emit_dacp(const char *dacp_id, const char *active_remote) {
+    emit_dacp(dacp_id, active_remote);
 }
 
 }  // extern "C"

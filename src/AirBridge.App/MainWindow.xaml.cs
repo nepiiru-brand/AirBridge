@@ -4,6 +4,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using AirBridge.App.Services;
+using AirBridge.Core.Dacp;
 using AirBridge.Core.Models;
 using NAudio.CoreAudioApi;
 
@@ -13,8 +14,11 @@ public partial class MainWindow : Window
 {
     private readonly Queue<string> _logLines = new();
     private AirBridgeEngine? _engine;
+    private DacpController? _dacp;
     private VideoWindow? _videoWindow;
     private bool _isRunning;
+    private bool _transportBusy;
+    private PlaybackState _playbackState = PlaybackState.Idle;
     private bool _startPending;
     private bool _suppressVolume;
     private bool _videoActive;
@@ -120,6 +124,8 @@ public partial class MainWindow : Window
     private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         SaveSettings();
+        _dacp?.Dispose();
+        _dacp = null;
         _engine?.Dispose();
         _engine = null;
         _isRunning = false;
@@ -222,6 +228,12 @@ public partial class MainWindow : Window
         };
 
         var engine = new AirBridgeEngine();
+        var dacp = new DacpController(message =>
+        {
+            NativeLog.Write(message);
+            Dispatch(() => AppendLog(message));
+        });
+        dacp.AvailabilityChanged += _ => Dispatch(UpdateTransportPanel);
         engine.StateChanged += state => Dispatch(() => ApplyState(state));
         engine.ClientConnected += client => Dispatch(() => ApplyClient(client));
         engine.MetadataChanged += metadata => Dispatch(() => ApplyMetadata(metadata));
@@ -232,6 +244,8 @@ public partial class MainWindow : Window
         engine.VideoSizeChanged += (width, height) => Dispatch(() => ApplyVideoSize(width, height));
         engine.ErrorOccurred += (code, message) => Dispatch(() => ShowRuntimeError(code, message));
         engine.LogReceived += (level, message) => Dispatch(() => AppendNativeLog(level, message));
+        engine.DacpTokensChanged += (dacpId, activeRemote) =>
+            Dispatch(() => dacp.SetTokens(dacpId, activeRemote));
 
         try
         {
@@ -243,23 +257,28 @@ public partial class MainWindow : Window
         }
         catch (DllNotFoundException)
         {
+            dacp.Dispose();
             engine.Dispose();
             ShowStartError("airbridge_core.dll が見つかりません。native エンジンをビルドして配置してください。");
             return;
         }
         catch (BadImageFormatException)
         {
+            dacp.Dispose();
             engine.Dispose();
             ShowStartError("airbridge_core.dll のアーキテクチャが一致しません（x64 が必要です）。");
             return;
         }
         catch (Exception ex)
         {
+            dacp.Dispose();
             engine.Dispose();
             ShowStartError($"エンジンの起動に失敗しました: {ex.Message}");
             return;
         }
 
+        _dacp?.Dispose();
+        _dacp = dacp;
         _engine = engine;
         _isRunning = true;
         _appliedReceiverName = name;
@@ -280,7 +299,9 @@ public partial class MainWindow : Window
     private void StopEngine()
     {
         var engine = _engine;
+        var dacp = _dacp;
         _engine = null;
+        _dacp = null;
         _isRunning = false;
 
         if (engine != null)
@@ -299,6 +320,8 @@ public partial class MainWindow : Window
             }
         }
 
+        dacp?.Dispose();
+
         _videoActive = false;
         HideVideoPresentation(animated: true);
         _client = null;
@@ -306,6 +329,7 @@ public partial class MainWindow : Window
         SaveSettings();
         ApplyRunningUi(false);
         ApplyState(PlaybackState.Idle);
+        UpdateTransportPanel();
         AppendLog("エンジンを停止しました");
     }
 
@@ -539,6 +563,14 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (state == PlaybackState.Audio && _videoActive)
+        {
+            // Audio metadata can arrive during a video session; keep the video visible.
+            return;
+        }
+
+        _playbackState = state;
+
         switch (state)
         {
             case PlaybackState.Idle:
@@ -566,11 +598,6 @@ public partial class MainWindow : Window
                 break;
 
             case PlaybackState.Audio:
-                if (_videoActive)
-                {
-                    // Audio metadata can arrive during a video session; keep the video visible.
-                    return;
-                }
                 SetStatus("オーディオ", "AccentBrush");
                 SetFooter("オーディオを再生中");
                 UpdateVideoStatus("オーディオ", "映像なしで再生中", "AccentBrush");
@@ -599,6 +626,8 @@ public partial class MainWindow : Window
                 ModeText.Text = "モード: HLS ビデオ";
                 break;
         }
+
+        UpdateTransportPanel();
     }
 
     private void UpdateVideoStatus(string title, string subtitle, string brushKey)
@@ -725,6 +754,87 @@ public partial class MainWindow : Window
         VolumeSlider.Value = Math.Round(percent);
         _suppressVolume = false;
         UpdateVolumeLabel(VolumeSlider.Value);
+    }
+
+    private void UpdateTransportPanel()
+    {
+        if (TransportPanel == null)
+        {
+            return;
+        }
+
+        var available = _isRunning &&
+                        _playbackState == PlaybackState.Audio &&
+                        _dacp?.IsAvailable == true;
+        TransportPanel.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+
+        var enabled = available && !_transportBusy;
+        PreviousButton.IsEnabled = enabled;
+        PlayPauseButton.IsEnabled = enabled;
+        NextButton.IsEnabled = enabled;
+    }
+
+    private void PreviousButton_Click(object sender, RoutedEventArgs e)
+    {
+        _ = SendTransportCommandAsync(DacpCommand.Previous);
+    }
+
+    private void PlayPauseButton_Click(object sender, RoutedEventArgs e)
+    {
+        _ = SendTransportCommandAsync(DacpCommand.PlayPause);
+    }
+
+    private void NextButton_Click(object sender, RoutedEventArgs e)
+    {
+        _ = SendTransportCommandAsync(DacpCommand.Next);
+    }
+
+    private async Task SendTransportCommandAsync(DacpCommand command)
+    {
+        var dacp = _dacp;
+        if (dacp == null || !dacp.IsAvailable || _transportBusy)
+        {
+            return;
+        }
+
+        _transportBusy = true;
+        UpdateTransportPanel();
+
+        try
+        {
+            var result = await dacp.SendAsync(command);
+            if (!ReferenceEquals(dacp, _dacp))
+            {
+                return;
+            }
+
+            if (result.Success)
+            {
+                var label = command switch
+                {
+                    DacpCommand.Previous => "前の曲",
+                    DacpCommand.PlayPause => "再生 / 一時停止",
+                    DacpCommand.Next => "次の曲",
+                    _ => "操作",
+                };
+                AppendLog($"送信元アプリに「{label}」を送信しました");
+                SetFooter("送信元アプリに操作を送信しました");
+            }
+            else
+            {
+                AppendLog($"送信元アプリを操作できませんでした: {result.Error}");
+                SetFooter("送信元アプリを操作できませんでした");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"送信元アプリの操作中にエラーが発生しました: {ex.Message}");
+        }
+        finally
+        {
+            _transportBusy = false;
+            UpdateTransportPanel();
+        }
     }
 
     private void ApplyPin(string pin)

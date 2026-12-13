@@ -57,6 +57,11 @@ internal static class NativeApi
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate void LogCallback(IntPtr userData, int level, [MarshalAs(UnmanagedType.LPUTF8Str)] string? message);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate void DacpCallback(IntPtr userData,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? dacpId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? activeRemote);
+
     [StructLayout(LayoutKind.Sequential)]
     internal struct AirBridgeCallbacks
     {
@@ -71,6 +76,7 @@ internal static class NativeApi
         public VideoSizeCallback? OnVideoSize;
         public ErrorCallback? OnError;
         public LogCallback? OnLog;
+        public DacpCallback? OnDacp;
     }
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]

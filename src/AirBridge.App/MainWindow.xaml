@@ -152,6 +152,25 @@
                                                Foreground="{DynamicResource MutedBrush}"
                                                HorizontalAlignment="Right" />
                                 </Grid>
+
+                                <!-- Shown only when the sender exposes a DACP back-channel. -->
+                                <StackPanel x:Name="TransportPanel" Orientation="Horizontal"
+                                            HorizontalAlignment="Center" Margin="0,12,0,0"
+                                            Visibility="Collapsed">
+                                    <Button x:Name="PreviousButton" Content="前へ"
+                                            MinWidth="64" Padding="12,6" FontSize="12"
+                                            Click="PreviousButton_Click"
+                                            ToolTip="送信元アプリで前の曲へ" />
+                                    <Button x:Name="PlayPauseButton" Content="再生 / 一時停止"
+                                            MinWidth="112" Padding="12,6" FontSize="12"
+                                            Margin="8,0"
+                                            Click="PlayPauseButton_Click"
+                                            ToolTip="送信元アプリの再生と一時停止を切り替えます" />
+                                    <Button x:Name="NextButton" Content="次へ"
+                                            MinWidth="64" Padding="12,6" FontSize="12"
+                                            Click="NextButton_Click"
+                                            ToolTip="送信元アプリで次の曲へ" />
+                                </StackPanel>
                             </StackPanel>
                         </Border>
 

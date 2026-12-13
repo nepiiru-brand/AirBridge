@@ -73,6 +73,11 @@ typedef struct AirBridgeCallbacks {
     void (*on_error)(void *user_data, int code, const char *message);
     /* level: 0=error, 1=warning, 2=info, 3=debug */
     void (*on_log)(void *user_data, int level, const char *message);
+    /* DACP back-channel tokens for controlling the sender.  Either string may
+     * be NULL.  The values are session-scoped; both are NULL when the session
+     * ends.  Do not persist them. */
+    void (*on_dacp)(void *user_data, const char *dacp_id,
+                    const char *active_remote);
 } AirBridgeCallbacks;
 
 AB_API const char *airbridge_version(void);
@@ -114,6 +119,8 @@ void airbridge_emit_pin(const char *pin);
 void airbridge_emit_video_size(int width, int height);
 void airbridge_emit_error(int code, const char *message);
 void airbridge_emit_log(int level, const char *message);
+/* Pass NULL for both arguments when the DACP session has ended. */
+void airbridge_emit_dacp(const char *dacp_id, const char *active_remote);
 
 /* ------------------------------------------------------------------------- */
 /* Internal hooks (defined in UxPlay's uxplay.cpp, called by the wrapper)    */
