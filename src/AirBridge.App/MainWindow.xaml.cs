@@ -1,6 +1,7 @@
 ﻿using System.IO;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using AirBridge.App.Services;
@@ -15,9 +16,11 @@ public partial class MainWindow : Window
     private readonly Queue<string> _logLines = new();
     private AirBridgeEngine? _engine;
     private DacpController? _dacp;
+    private SmtcService? _smtc;
     private VideoWindow? _videoWindow;
     private bool _isRunning;
     private bool _transportBusy;
+    private bool _isPaused;
     private PlaybackState _playbackState = PlaybackState.Idle;
     private bool _startPending;
     private bool _suppressVolume;
@@ -45,7 +48,11 @@ public partial class MainWindow : Window
         Closing += MainWindow_Closing;
         PinModeCombo.SelectionChanged += PinModeCombo_SelectionChanged;
         PreviewKeyDown += MainWindow_PreviewKeyDown;
-        SourceInitialized += (_, _) => ThemeManager.ApplyWindowChrome(this);
+        SourceInitialized += (_, _) =>
+        {
+            ThemeManager.ApplyWindowChrome(this);
+            InitializeSmtc();
+        };
 
         ThemeCombo.ItemsSource = ThemeCatalog.All;
 
@@ -124,12 +131,45 @@ public partial class MainWindow : Window
     private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         SaveSettings();
+        _smtc?.Dispose();
+        _smtc = null;
         _dacp?.Dispose();
         _dacp = null;
         _engine?.Dispose();
         _engine = null;
         _isRunning = false;
         _videoWindow?.Shutdown();
+    }
+
+    private void InitializeSmtc()
+    {
+        if (_smtc != null)
+        {
+            return;
+        }
+
+        try
+        {
+            var handle = new WindowInteropHelper(this).Handle;
+            if (handle == IntPtr.Zero)
+            {
+                return;
+            }
+
+            var smtc = new SmtcService(handle, Dispatcher);
+            smtc.PlayRequested += () => _ = SendTransportCommandAsync(DacpCommand.Play);
+            smtc.PauseRequested += () => _ = SendTransportCommandAsync(DacpCommand.Pause);
+            smtc.NextRequested += () => _ = SendTransportCommandAsync(DacpCommand.Next);
+            smtc.PreviousRequested += () => _ = SendTransportCommandAsync(DacpCommand.Previous);
+            _smtc = smtc;
+            NativeLog.Write("SMTC initialized");
+            AppendLog("Windows のメディアコントロールと連携しました");
+        }
+        catch (Exception ex)
+        {
+            NativeLog.Write($"SMTC initialization failed: {ex.Message}");
+            AppendLog($"Windows のメディアコントロールを初期化できませんでした: {ex.Message}");
+        }
     }
 
     private void PopulateAudioDevices(string? selectedId)
@@ -569,7 +609,12 @@ public partial class MainWindow : Window
             return;
         }
 
+        var enteredAudio = state == PlaybackState.Audio && _playbackState != PlaybackState.Audio;
         _playbackState = state;
+        if (enteredAudio)
+        {
+            _isPaused = false;
+        }
 
         switch (state)
         {
@@ -659,6 +704,7 @@ public partial class MainWindow : Window
         Progress.Value = 0;
         PositionText.Text = "0:00";
         DurationText.Text = "0:00";
+        _smtc?.ClearMetadata();
     }
 
     private void ApplyMetadata(NowPlaying metadata)
@@ -684,6 +730,11 @@ public partial class MainWindow : Window
             // would never be sent again for this track.
             ClearArtwork();
         }
+
+        if (_isRunning)
+        {
+            _smtc?.UpdateMetadata(metadata.Title, metadata.Artist, metadata.Album);
+        }
     }
 
     private void ClearArtwork()
@@ -692,6 +743,7 @@ public partial class MainWindow : Window
         ArtworkImage.Visibility = Visibility.Collapsed;
         ArtworkFallback.Visibility = Visibility.Visible;
         _lastArtworkAtUtc = DateTime.MinValue;
+        _smtc?.ClearArtwork();
     }
 
     private void ApplyArtwork(byte[] bytes)
@@ -712,6 +764,10 @@ public partial class MainWindow : Window
             ArtworkImage.Source = image;
             ArtworkImage.Visibility = Visibility.Visible;
             ArtworkFallback.Visibility = Visibility.Collapsed;
+            if (_isRunning)
+            {
+                _ = _smtc?.UpdateArtworkAsync(bytes);
+            }
         }
         catch (Exception ex)
         {
@@ -772,6 +828,20 @@ public partial class MainWindow : Window
         PreviousButton.IsEnabled = enabled;
         PlayPauseButton.IsEnabled = enabled;
         NextButton.IsEnabled = enabled;
+
+        UpdateSmtcState();
+    }
+
+    private void UpdateSmtcState()
+    {
+        if (_smtc == null)
+        {
+            return;
+        }
+
+        var audio = _isRunning && _playbackState == PlaybackState.Audio;
+        _smtc.SetAudioActive(audio, audio && _isPaused);
+        _smtc.SetTransportAvailable(audio && _dacp?.IsAvailable == true);
     }
 
     private void PreviousButton_Click(object sender, RoutedEventArgs e)
@@ -810,9 +880,25 @@ public partial class MainWindow : Window
 
             if (result.Success)
             {
+                switch (command)
+                {
+                    case DacpCommand.Play:
+                        _isPaused = false;
+                        break;
+                    case DacpCommand.Pause:
+                        _isPaused = true;
+                        break;
+                    case DacpCommand.PlayPause:
+                        _isPaused = !_isPaused;
+                        break;
+                }
+                UpdateSmtcState();
+
                 var label = command switch
                 {
                     DacpCommand.Previous => "前の曲",
+                    DacpCommand.Play => "再生",
+                    DacpCommand.Pause => "一時停止",
                     DacpCommand.PlayPause => "再生 / 一時停止",
                     DacpCommand.Next => "次の曲",
                     _ => "操作",

@@ -5,6 +5,8 @@ namespace AirBridge.Core.Dacp;
 public enum DacpCommand
 {
     Previous,
+    Play,
+    Pause,
     PlayPause,
     Next,
 }
@@ -14,6 +16,8 @@ public static class DacpCommandExtensions
     public static string ToPath(this DacpCommand command) => command switch
     {
         DacpCommand.Previous => "previtem",
+        DacpCommand.Play => "play",
+        DacpCommand.Pause => "pause",
         DacpCommand.PlayPause => "playpause",
         DacpCommand.Next => "nextitem",
         _ => throw new ArgumentOutOfRangeException(nameof(command)),

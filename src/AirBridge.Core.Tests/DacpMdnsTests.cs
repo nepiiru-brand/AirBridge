@@ -94,6 +94,12 @@ public class DacpMdnsTests
             "http://192.168.0.15:60681/ctrl-int/1/previtem",
             endpoint.BuildCommandUri(DacpCommand.Previous).ToString());
         Assert.Equal(
+            "http://192.168.0.15:60681/ctrl-int/1/play",
+            endpoint.BuildCommandUri(DacpCommand.Play).ToString());
+        Assert.Equal(
+            "http://192.168.0.15:60681/ctrl-int/1/pause",
+            endpoint.BuildCommandUri(DacpCommand.Pause).ToString());
+        Assert.Equal(
             "http://192.168.0.15:60681/ctrl-int/1/playpause",
             endpoint.BuildCommandUri(DacpCommand.PlayPause).ToString());
         Assert.Equal(

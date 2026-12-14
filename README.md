@@ -21,6 +21,7 @@ UI は .NET 10 / WPF、受信エンジンは [UxPlay](https://github.com/FDH2/Ux
 | 画面ミラーリング | AirPlay の画面ミラーリングを専用ウィンドウで自動全画面表示 |
 | YouTube アプリ HLS | YouTube アプリから送られる HLS 動画を再生 |
 | 再生コントロール | DACP に対応した送信元（Apple Music など）の前へ / 再生・一時停止 / 次へを操作 |
+| Windows メディア連携 | 再生中の曲名・アーティスト・ジャケットを Windows のメディアコントロールに表示。メディアキーで再生・一時停止、前へ、次へを操作 |
 | フルスクリーン | 映像受信時にメイン画面から全画面へアニメーション表示。全画面時は WPF UI を重ねず、`F11` で通常ウィンドウ、`Esc` で全画面解除 |
 | テーマ | モダン、空、夜空、夕焼け、フォレスト、モノクロ、桜の 7 種類 |
 | レシーバー名 | 実行中でも変更可能。「PC名を付ける」で `名前@PC名` / 名前のみを切り替え |
@@ -64,7 +65,8 @@ UI は .NET 10 / WPF、受信エンジンは [UxPlay](https://github.com/FDH2/Ux
 5. 画面ミラーリングの場合は「画面ミラーリング」、音声の場合は出力先として AirBridge を選択します。
 6. YouTube アプリの動画は、動画の AirPlay ボタンから AirBridge を選択すると HLS として再生されます。
 7. オーディオ再生中に送信元が DACP に対応していれば、再生カードに「前へ / 再生・一時停止 / 次へ」が表示されます。
-8. 映像を受信すると自動で全画面表示になります。`F11` で通常ウィンドウ、`Esc` で全画面解除、通常ウィンドウで `Esc` または「閉じる」を押すと映像を隠して操作画面に戻ります。
+8. 音声再生中は、Windows の音量ポップアップ / クイック設定に曲名・アーティスト・ジャケットが表示されます。キーボードやヘッドセットのメディアキーで再生・一時停止、前へ、次へを操作できます。
+9. 映像を受信すると自動で全画面表示になります。`F11` で通常ウィンドウ、`Esc` で全画面解除、通常ウィンドウで `Esc` または「閉じる」を押すと映像を隠して操作画面に戻ります。
 
 ### レシーバー名と PC 名
 
@@ -114,7 +116,7 @@ MSYS2 を標準以外の場所にインストールしている場合は、実�
 
 ```powershell
 $env:AIRBRIDGE_GSTREAMER_ROOT = "C:\msys64\ucrt64"
-.\src\AirBridge.App\bin\Debug\net10.0-windows\AirBridge.exe
+.\src\AirBridge.App\bin\Debug\net10.0-windows10.0.19041.0\AirBridge.exe
 ```
 
 配布用にまとめる場合は、MSYS2 UCRT64 のランタイムを `gst` フォルダとして `AirBridge.exe` の隣に配置できます。
@@ -204,7 +206,7 @@ dotnet test AirBridge.slnx -c Debug --no-build
 
 ```powershell
 $env:AIRBRIDGE_GSTREAMER_ROOT = "C:\msys64\ucrt64"
-.\src\AirBridge.App\bin\Debug\net10.0-windows\AirBridge.exe
+.\src\AirBridge.App\bin\Debug\net10.0-windows10.0.19041.0\AirBridge.exe
 ```
 
 アプリを再ビルドする前に、起動中の `AirBridge.exe` を終了してください。実行中の場合は出力ファイルがロックされます。
@@ -228,13 +230,15 @@ UxPlay (プロセス内)
         └── HWND 埋め込み映像ホスト（専用ウィンドウ）
 ```
 
-- `src/AirBridge.App` — WPF UI、テーマ、設定、P/Invoke（映像は専用 `VideoWindow`）
+- `src/AirBridge.App` — WPF UI、テーマ、設定、P/Invoke、SMTC 連携（映像は専用 `VideoWindow`）
 - `src/AirBridge.Core` — 設定・再生状態などのモデル、DACP の mDNS 探索と再生コマンド送信
 - `src/AirBridge.Core.Tests` — Core のテスト
 - `native/airbridge_core` — UxPlay を C ABI で包むラッパー
 - `native/UxPlay` — AirBridge 用の UxPlay フォーク（サブモジュール）
 
 音声再生時は、送信元が RTSP で通知する `DACP-ID` と `Active-Remote` を使い、`_dacp._tcp` サービスを mDNS で探索して、送信元の制御サービスへ `GET /ctrl-int/1/{previtem|playpause|nextitem}` を送信します。トークンはセッション中のみ保持し、保存しません。
+
+音声再生中は Windows の System Media Transport Controls (SMTC) に曲名・アーティスト・アルバム・ジャケットを公開します。Windows のメディアコントロールやメディアキーからの再生・一時停止、前へ、次へは DACP 経由で送信元アプリへ転送されます。
 
 映像はメイン画面とは別の `VideoWindow` 内にある `AirBridgeVideoHost`（ネイティブ子ウィンドウ）に描画されます。通常時は画面外の 1×1 ウィンドウに待機し、映像を受信したときだけメイン画面の位置から全画面へアニメーション表示します。全画面時は映像の上に WPF UI を重ねません。`WS_EX_NOACTIVATE` により、映像クリック時に WPF 側のキーボードフォーカスを奪わないようにしています。
 
@@ -277,6 +281,14 @@ UxPlay (プロセス内)
 - mDNS（UDP 5353）がファイアウォールで遮断されていないか確認してください。
 - 検出されない場合は、AirPlay 接続をやり直すか iPhone を再起動してから、もう一度音声を送信してください。
 
+### Windows のメディアコントロールに表示されない・メディアキーが効かない
+
+- 曲情報とメディアキーの連携は、オーディオ再生中だけ有効です。待機中や画面ミラーリング / HLS 再生中は表示されません。
+- 他のメディアアプリが再生中の場合、Windows がそのアプリへメディアキーを送ることがあります。音量ポップアップ / クイック設定で AirBridge を選んでください。
+- 送信元アプリが DACP に対応していない場合、曲情報は表示されても再生操作のボタンは無効になります。
+- キーボードによっては、メディアキーを押すのに `Fn` キーが必要です。
+- Windows 側の再生状態は AirBridge が送った操作を基準にしています。iPhone 本体で再生 / 一時停止した場合は、表示が一時的に実際の状態とずれることがあります。
+
 ### ビルドで `airbridge_core.dll` が見つからない
 
 - 先に「2. ネイティブエンジンをビルドする」を実行してください。
@@ -289,6 +301,7 @@ UxPlay (プロセス内)
 - **ブラウザ版 YouTube の AirPlay 映像非対応** — YouTube アプリの HLS と画面ミラーリングが対象です。
 - **AirPlay 2 のマルチルーム音声非対応** — 複数ルームへの同時音声配信はできません。
 - **再生コントロールは送信元アプリ依存** — DACP に対応するアプリ（Apple Music など）でのみ動作します。Spotify / YouTube など、DACP の再生操作に応答しないアプリでは、ボタンが表示されても効果がない場合があります。画面ミラーリング / HLS の再生操作、AirPlay 2 のリモートコントロールには対応しません。
+- **Windows 側の再生状態表示** — AirBridge が送信した操作を基準にしているため、iPhone 本体で再生 / 一時停止した場合は、Windows の表示が実際の状態と一時的にずれることがあります。
 - **映像上のオーバーレイ非対応** — v0.1 では映像の上に WPF の UI を重ねられません。
 - **Mac / iTunes は未検証** — 実装は共通ですが、すべての組み合わせでの動作確認は完了していません。
 - **HLS の再試行** — ネットワーク環境によっては HLS の取得に失敗する場合があります。
