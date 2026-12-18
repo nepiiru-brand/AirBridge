@@ -501,7 +501,7 @@ public partial class MainWindow : Window
 
     private void ShowVideoButton_Click(object sender, RoutedEventArgs e)
     {
-        ShowVideoPresentation(autoFullscreen: true);
+        ShowVideoPresentation();
     }
 
     private void OpenSettings()
@@ -544,26 +544,17 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowVideoPresentation(bool autoFullscreen)
+    private void ShowVideoPresentation()
     {
-        if (!_videoActive)
+        if (!_videoActive || _videoPresentationActive)
         {
-            return;
-        }
-
-        if (_videoPresentationActive)
-        {
-            if (autoFullscreen && _videoWindow is { IsFullscreen: false })
-            {
-                _videoWindow.ToggleFullscreen();
-            }
             return;
         }
 
         CloseSettings();
         _videoPresentationActive = true;
         ShowVideoButton.Visibility = Visibility.Collapsed;
-        _videoWindow?.ShowVideo(GetMainWindowBounds(), autoFullscreen);
+        _videoWindow?.ShowVideo();
     }
 
     private void HideVideoPresentation(bool animated)
@@ -577,23 +568,6 @@ public partial class MainWindow : Window
         _videoPresentationActive = false;
         ShowVideoButton.Visibility = _videoActive ? Visibility.Visible : Visibility.Collapsed;
         _videoWindow?.HideVideo(animated);
-    }
-
-    private Rect GetMainWindowBounds()
-    {
-        if (WindowState == WindowState.Normal)
-        {
-            var width = ActualWidth > 0 ? ActualWidth : Width;
-            var height = ActualHeight > 0 ? ActualHeight : Height;
-            var left = double.IsNaN(Left) ? 0 : Left;
-            var top = double.IsNaN(Top) ? 0 : Top;
-            return new Rect(left, top, width, height);
-        }
-
-        var restore = RestoreBounds;
-        return restore.Width > 0 && restore.Height > 0
-            ? restore
-            : new Rect(0, 0, 600, 720);
     }
 
     private void ApplyState(PlaybackState state)
@@ -655,7 +629,7 @@ public partial class MainWindow : Window
                 SetStatus("ミラーリング", "AccentBrush");
                 SetFooter("画面をミラーリング中");
                 UpdateVideoStatus("ミラーリング", "画面を表示しています", "AccentBrush");
-                ShowVideoPresentation(autoFullscreen: true);
+                ShowVideoPresentation();
                 ModeText.Text = "モード: 画面ミラーリング";
                 break;
 
@@ -667,7 +641,7 @@ public partial class MainWindow : Window
                 SetStatus("ビデオ", "AccentBrush");
                 SetFooter("HLS ビデオを再生中");
                 UpdateVideoStatus("ビデオ", "HLS ビデオを再生中", "AccentBrush");
-                ShowVideoPresentation(autoFullscreen: true);
+                ShowVideoPresentation();
                 ModeText.Text = "モード: HLS ビデオ";
                 break;
         }

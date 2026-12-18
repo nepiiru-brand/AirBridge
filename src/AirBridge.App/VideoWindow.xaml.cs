@@ -67,18 +67,9 @@ public partial class VideoWindow : Window
         Park();
     }
 
-    public void ShowVideo(Rect fromBounds, bool fullscreen)
+    public void ShowVideo()
     {
-        if (fromBounds.IsEmpty || fromBounds.Width < MinWindowWidth || fromBounds.Height < MinWindowHeight)
-        {
-            fromBounds = new Rect(
-                (SystemParameters.PrimaryScreenWidth - 960) / 2,
-                (SystemParameters.PrimaryScreenHeight - 600) / 2,
-                960,
-                600);
-        }
-
-        _windowedBounds = fromBounds;
+        _windowedBounds = GetDefaultWindowedBounds();
         IsPresenting = true;
 
         if (!IsVisible)
@@ -86,24 +77,16 @@ public partial class VideoWindow : Window
             Show();
         }
 
-        ShowInTaskbar = false;
+        ShowInTaskbar = true;
         ShowActivated = false;
         WindowState = WindowState.Normal;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
-        SetWindowBounds(fromBounds);
+        Topmost = false;
+        _isFullscreen = false;
+        ApplyFullscreenChrome();
+        SetWindowBounds(_windowedBounds);
         Video.SetNativeVisible(true);
-
-        if (fullscreen)
-        {
-            EnterFullscreen(animated: true);
-        }
-        else
-        {
-            _isFullscreen = false;
-            Topmost = false;
-            ApplyFullscreenChrome();
-        }
 
         Activate();
         Focus();
@@ -127,7 +110,10 @@ public partial class VideoWindow : Window
             completed?.Invoke();
         }
 
-        if (animated && IsVisible)
+        // No shrink animation from windowed mode: the window is already at
+        // its resting size, so park it immediately instead of showing an
+        // empty frame for the animation duration.
+        if (animated && _isFullscreen && IsVisible)
         {
             var from = GetWindowBounds();
             var to = _windowedBounds;
@@ -212,9 +198,19 @@ public partial class VideoWindow : Window
             return;
         }
 
+        // Remember where the user left the windowed view so exiting
+        // fullscreen returns to the same position.
+        var current = GetWindowBounds();
+        if (current.Width >= MinWindowWidth && current.Height >= MinWindowHeight)
+        {
+            _windowedBounds = current;
+        }
+
         _isFullscreen = true;
         Topmost = true;
         ApplyFullscreenChrome();
+        Activate();
+        Focus();
 
         var from = GetWindowBounds();
         var target = new Rect(
@@ -278,6 +274,16 @@ public partial class VideoWindow : Window
             : "全画面表示（F11）";
     }
 
+    private static Rect GetDefaultWindowedBounds()
+    {
+        var area = SystemParameters.WorkArea;
+        var width = Math.Min(960, Math.Max(MinWindowWidth, area.Width - 80));
+        var height = Math.Min(600, Math.Max(MinWindowHeight, area.Height - 80));
+        var left = area.Left + Math.Max(0, (area.Width - width) / 2);
+        var top = area.Top + Math.Max(0, (area.Height - height) / 2);
+        return new Rect(left, top, width, height);
+    }
+
     private Rect GetWindowBounds()
     {
         if (WindowState == WindowState.Normal)
@@ -321,6 +327,10 @@ public partial class VideoWindow : Window
         storyboard.Completed += (_, _) =>
         {
             _boundsAnimation = null;
+            // Re-apply the final bounds.  WPF can occasionally drop a
+            // dimension when the window was not active while the storyboard
+            // started (for example when invoked through UI Automation).
+            SetWindowBounds(to);
             completed?.Invoke();
         };
 
@@ -339,6 +349,50 @@ public partial class VideoWindow : Window
         Storyboard.SetTarget(animation, this);
         Storyboard.SetTargetProperty(animation, new PropertyPath(property));
         storyboard.Children.Add(animation);
+    }
+
+    private void TopBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_isFullscreen || IsInsideButton(e.OriginalSource as DependencyObject))
+        {
+            return;
+        }
+
+        if (e.ClickCount == 2)
+        {
+            ToggleFullscreen();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            return;
+        }
+
+        try
+        {
+            DragMove();
+        }
+        catch (InvalidOperationException)
+        {
+            // The mouse button was released before the drag started.
+        }
+    }
+
+    private static bool IsInsideButton(DependencyObject? source)
+    {
+        while (source != null)
+        {
+            if (source is System.Windows.Controls.Button)
+            {
+                return true;
+            }
+            source = source is Visual
+                ? VisualTreeHelper.GetParent(source)
+                : LogicalTreeHelper.GetParent(source);
+        }
+        return false;
     }
 
     private void FullscreenButton_Click(object sender, RoutedEventArgs e)
