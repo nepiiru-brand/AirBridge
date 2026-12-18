@@ -14,8 +14,11 @@ public sealed class SmtcService : IDisposable
     private readonly Dispatcher _dispatcher;
     private readonly SystemMediaTransportControls _controls;
     private readonly SystemMediaTransportControlsDisplayUpdater _updater;
+    private readonly SystemMediaTransportControlsTimelineProperties _timeline = new();
 
     private IRandomAccessStream? _artworkStream;
+    private TimeSpan _timelinePosition = TimeSpan.Zero;
+    private TimeSpan _timelineDuration = TimeSpan.Zero;
     private string _title = string.Empty;
     private string _artist = string.Empty;
     private string _album = string.Empty;
@@ -65,6 +68,8 @@ public sealed class SmtcService : IDisposable
             return;
         }
 
+        var wasEnabled = _enabled;
+        var previousPaused = _paused;
         _paused = paused;
         if (!_enabled)
         {
@@ -74,6 +79,13 @@ public sealed class SmtcService : IDisposable
         _controls.PlaybackStatus = paused
             ? MediaPlaybackStatus.Paused
             : MediaPlaybackStatus.Playing;
+
+        // Re-anchor the system timeline whenever playback starts or resumes so
+        // the overlay does not extrapolate from a stale position.
+        if (!wasEnabled || previousPaused != paused)
+        {
+            ApplyTimeline();
+        }
     }
 
     public void SetTransportAvailable(bool available)
@@ -137,6 +149,60 @@ public sealed class SmtcService : IDisposable
 
         _artworkStream?.Dispose();
         _artworkStream = null;
+
+        _timelinePosition = TimeSpan.Zero;
+        _timelineDuration = TimeSpan.Zero;
+        ApplyTimeline();
+    }
+
+    public void UpdateTimeline(double positionSeconds, double durationSeconds)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (!double.IsFinite(positionSeconds) || positionSeconds < 0)
+        {
+            positionSeconds = 0;
+        }
+
+        if (!double.IsFinite(durationSeconds) || durationSeconds <= 0)
+        {
+            durationSeconds = 0;
+            positionSeconds = 0;
+        }
+        else if (positionSeconds > durationSeconds)
+        {
+            positionSeconds = durationSeconds;
+        }
+
+        _timelinePosition = TimeSpan.FromSeconds(positionSeconds);
+        _timelineDuration = TimeSpan.FromSeconds(durationSeconds);
+        ApplyTimeline();
+    }
+
+    private void ApplyTimeline()
+    {
+        if (_disposed || !_enabled)
+        {
+            return;
+        }
+
+        _timeline.StartTime = TimeSpan.Zero;
+        _timeline.MinSeekTime = TimeSpan.Zero;
+        _timeline.Position = _timelinePosition;
+        _timeline.EndTime = _timelineDuration;
+        _timeline.MaxSeekTime = _timelineDuration;
+
+        try
+        {
+            _controls.UpdateTimelineProperties(_timeline);
+        }
+        catch
+        {
+            // Timeline information is optional; never interrupt playback.
+        }
     }
 
     public void ClearArtwork()

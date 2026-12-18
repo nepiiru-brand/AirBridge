@@ -775,6 +775,11 @@ public partial class MainWindow : Window
         }
 
         PositionText.Text = FormatTime(position);
+
+        if (_isRunning)
+        {
+            _smtc?.UpdateTimeline(position, knownDuration);
+        }
     }
 
     private void ApplyRemoteVolume(double db)
